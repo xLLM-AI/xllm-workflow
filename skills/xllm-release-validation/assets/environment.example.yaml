@@ -1,5 +1,6 @@
 shared_filesystem: true
 resource_pool_id: ascend-release-lab
+# Required absolute path shared by every campaign/controller in this resource pool.
 lease_dir: /shared/release-device-leases
 # Control host, remote hosts and containers must see these absolute paths identically.
 host:

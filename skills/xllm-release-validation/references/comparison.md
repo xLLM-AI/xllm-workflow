@@ -9,3 +9,5 @@
 run 检查实际 native CLI、权重/Tokenizer 哈希、ACL 物理卡映射和宿主机快照。activation_checks 使用所选版本精确的日志模式确认 graph/MTP 真正激活；缺失/不匹配则不压测该组。所有测量使用同版本客户端和相同冻结数据/seed；完整权重哈希缺失、激活证据缺失、配对缺失、执行失败或运行身份不同，比较标 REFERENCE_ONLY，不输出性能收益百分比。
 
 COMPARABLE_MEASUREMENT 仅代表本适配器的配置和测量检查通过。正式发版对外百分比声明还须交给 xllm-npu-benchmark 验证公平性、Run Evidence Gate 和准确率；不自动从这一个状态升级 formal。归档全部 EvalScope 指标和分位数，平均 E2E 必须在核心比较表展示，不能只挑 QPS。
+
+跨版本 baseline 比较还须核对双方实测 observed_identity.workload_identity；相同路径或相同 workload 声明不能证明请求样本相同。GSM8K/ShareGPT 必须有 prepared_sha256，输入身份缺失或不一致时仅标 REFERENCE_ONLY，不计算涨跌百分比。

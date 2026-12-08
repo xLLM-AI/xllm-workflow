@@ -36,6 +36,27 @@ def case(config):
     return common.expand(config)[0]
 
 
+@pytest.mark.parametrize("value", [None, "", "relative/leases"])
+def test_device_lease_requires_explicit_shared_directory(config, value):
+    config["environment"]["lease_dir"] = value
+    with pytest.raises(ValueError, match="environment.lease_dir"):
+        common.expand(config)
+
+
+def test_device_lease_blocks_same_pool_across_different_campaign_parents(case, tmp_path):
+    first, second = tmp_path / "first/run", tmp_path / "second/run"
+    with release.device_lease(case, first):
+        with pytest.raises(ValueError, match="reserved by another release campaign"):
+            with release.device_lease(deepcopy(case), second):
+                pytest.fail("Overlapping campaigns acquired the same device")
+        other_devices = deepcopy(case)
+        other_devices["service"]["physical_devices"] = [2, 3]
+        with release.device_lease(other_devices, second):
+            pass
+    with release.device_lease(case, second):
+        pass
+
+
 def measurement(folder, number=2, failed=0, old=False, output_tokens=2048):
     folder.mkdir(parents=True)
     summary = {"Total Requests": number, "Success Requests": number-failed, "Failed Requests": failed,
@@ -264,6 +285,23 @@ def test_accuracy_uses_explicit_score_path_and_threshold(case, tmp_path):
     assert common.collect_measurement(case, tmp_path)["status"] == "PASS"
 
 
+@pytest.mark.parametrize("document,pointer", [
+    ({"results": []}, "/results/0/score"),
+    ({"results": [{}]}, "/results/0/score"),
+    ({"results": [{"score": 0.9}]}, "/results/-1/score"),
+    ({"results": [{"score": 0.9}]}, "/results/not-an-index/score"),
+    ({"results": None}, "/results/0/score"),
+    ({"results": [{"score": True}]}, "/results/0/score"),
+])
+def test_invalid_accuracy_pointer_has_report_and_pointer_context(case, tmp_path, document, pointer):
+    case.update(kind="accuracy", accuracy={"report_glob": "*.json", "score_pointer": pointer})
+    path = tmp_path / "report.json"
+    common.write_json(path, document)
+    with pytest.raises(ValueError) as error:
+        common.collect_measurement(case, tmp_path)
+    assert str(path) in str(error.value) and pointer in str(error.value)
+
+
 def test_lifecycle_accepts_release_kind_without_optimization_gate(case, tmp_path):
     flow = release.workflow()
     spec = common.experiment(case, tmp_path)
@@ -322,6 +360,24 @@ def test_direct_campaign_reuses_service_and_resumes_without_rerunning(config, tm
     raw.write_text("{}")
     with pytest.raises(ValueError, match="modified"):
         release.execute(root, resume=True)
+
+
+def test_malformed_accuracy_report_records_result_and_collects_next_case(config, tmp_path, monkeypatch):
+    fake_runtime(monkeypatch)
+    config["cases"][0].update(kind="accuracy", accuracy_profile="ceval", acceptance={"minimum_score": 0.8})
+    config["accuracy_profiles"]["ceval"].update(report_glob="*.json", score_pointer="/results/0/score")
+    def evaluate(case, attempt):
+        document = {"results": [] if case["workload"]["parallel"] == 1 else [{"score": 0.9}]}
+        common.write_json(attempt / "raw/report.json", document)
+    monkeypatch.setattr(direct_adapter, "evaluate", evaluate)
+    spec, root = tmp_path / "release.yaml", tmp_path / "run"
+    spec.write_text(yaml.safe_dump(config))
+    plan = release.create_plan(spec, root)
+    summary = release.execute(root)
+    assert summary["counts"] == {"INCONCLUSIVE": 1, "PASS": 1}
+    results = [release.latest(root, c) for c in plan["cases"]]
+    assert "report.json" in results[0]["errors"][0] and "/results/0/score" in results[0]["errors"][0]
+    assert all((release.attempts(root, c)[0] / "result.json").is_file() for c in plan["cases"])
 
 
 def test_failed_group_cleans_up_and_retry_gets_new_attempt(config, tmp_path, monkeypatch):
@@ -485,13 +541,40 @@ def test_cross_version_comparison_requires_weight_and_environment_identity(case,
     current = deepcopy(row)
     current["result"]["metrics"]["output_tps"] = 12
     assert release.compare_baseline({"cases": [current]}, baseline)[0]["status"] == "REFERENCE_ONLY"
-    row["result"]["observed_identity"] = {"model_weights_verified": True}
-    current["result"]["observed_identity"] = {"model_weights_verified": True}
+    identity = {"model_weights_verified": True, "workload_identity": {"settings": common.digest(case["workload"])}}
+    row["result"]["observed_identity"] = deepcopy(identity)
+    current["result"]["observed_identity"] = deepcopy(identity)
     common.write_json(baseline, {"cases": [row]})
     comparison = release.compare_baseline({"cases": [current]}, baseline)[0]
     assert comparison["status"] == "COMPARABLE" and comparison["delta_pct"]["output_tps"] == 20
     current["mode"] = "xtask"
     assert release.compare_baseline({"cases": [current]}, baseline)[0]["status"] == "REFERENCE_ONLY"
+
+
+@pytest.mark.parametrize("dataset", ["gsm8k", "sharegpt"])
+@pytest.mark.parametrize("variation", ["changed", "missing", "both_missing", "empty"])
+def test_cross_version_comparison_rejects_changed_or_missing_measured_prompts(case, tmp_path, dataset, variation):
+    row = {key: deepcopy(case.get(key)) for key in ("model", "service", "workload", "accuracy", "environment", "mode")}
+    row["workload"]["dataset"] = dataset
+    identity = {"model_weights_verified": True, "workload_identity": {
+        "prepared_sha256": "a" * 64, "source_sha256": "b" * 64, "sample_indices": [0, 1]}}
+    row.update(case_id=case["id"], result={"status": "PASS", "metrics": {"output_tps": 10}, "observed_identity": identity})
+    current = deepcopy(row)
+    current["result"]["metrics"]["output_tps"] = 12
+    baseline = tmp_path / "baseline.json"
+    common.write_json(baseline, {"cases": [row]})
+    assert release.compare_baseline({"cases": [current]}, baseline)[0]["status"] == "COMPARABLE"
+    observed = current["result"]["observed_identity"]
+    if variation == "changed": observed["workload_identity"]["prepared_sha256"] = "c" * 64
+    elif variation == "empty": observed["workload_identity"] = {}
+    else:
+        observed.pop("workload_identity")
+        if variation == "both_missing":
+            row["result"]["observed_identity"].pop("workload_identity")
+            common.write_json(baseline, {"cases": [row]})
+    result = release.compare_baseline({"cases": [current]}, baseline)[0]
+    assert result["status"] == "REFERENCE_ONLY" and "delta_pct" not in result
+    assert "observed_identity.workload_identity" in result["differences"]
 
 
 def test_excel_semantic_matching_preserves_style_formulas_and_false(tmp_path):

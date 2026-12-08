@@ -1,5 +1,6 @@
 """Native delivery contracts. No container, package install or NPU execution."""
 from copy import deepcopy
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -85,15 +86,57 @@ def test_unknown_build_path_env_is_rejected_instead_of_reused(row):
 
 def test_real_data_is_exported_as_frozen_native_custom_input(row, tmp_path):
     frozen = tmp_path / "internal-frozen.txt"
-    frozen.write_text("first question\nsecond question\n")
+    payload = b"first question\r\nsecond question\r\n"
+    frozen.write_bytes(payload)
     row["workload"].update(dataset="gsm8k", dataset_revision="fixture", prepared_path=str(frozen), strict_lengths=False)
+    row["result"]["observed_identity"] = {"workload_identity": {"prepared_sha256": hashlib.sha256(payload).hexdigest()}}
     summary = {"release": release_id(), "cases": [row]}
     examples(summary, tmp_path)
     directory = tmp_path / "delivery/cases"
     task = yaml.safe_load((directory / (row["case_id"] + ".yaml")).read_text())
     assert task["dataset_name"] == "custom" and str(frozen) not in yaml.safe_dump(task)
-    assert (directory / (row["case_id"] + ".prompts.txt")).read_text() == frozen.read_text()
+    assert (directory / (row["case_id"] + ".prompts.txt")).read_bytes() == payload
     assert "prompts.txt" in (directory / (row["case_id"] + ".md")).read_text()
+
+
+@pytest.mark.parametrize("missing", [False, True])
+@pytest.mark.parametrize("incomplete", [False, True])
+def test_real_data_delivery_rejects_changed_or_unverified_measured_prompts(row, tmp_path, missing, incomplete):
+    frozen = tmp_path / "frozen.txt"
+    frozen.write_bytes(b"new samples\n")
+    row["workload"].update(dataset="sharegpt", dataset_revision="fixture", prepared_path=str(frozen), strict_lengths=False)
+    if not missing:
+        row["result"]["observed_identity"] = {"workload_identity": {"prepared_sha256": hashlib.sha256(b"measured samples\n").hexdigest()}}
+    summary = {"release": release_id(), "cases": [row]}
+    if incomplete:
+        records, _ = examples(summary, tmp_path, incomplete=True)
+        assert "待补充" in records[0]["blocks"][0]["text"]
+    else:
+        with pytest.raises(ValueError, match="Frozen prompts SHA-256"):
+            examples(summary, tmp_path)
+    directory = tmp_path / "delivery/cases"
+    assert not list(directory.iterdir())
+
+
+def test_real_data_delivery_hashes_and_copies_the_same_read(row, tmp_path, monkeypatch):
+    frozen = tmp_path / "frozen.txt"
+    payload = b"measured sample\n"
+    frozen.write_bytes(payload)
+    row["workload"].update(dataset="gsm8k", dataset_revision="fixture", prepared_path=str(frozen), strict_lengths=False)
+    row["result"]["observed_identity"] = {"workload_identity": {"prepared_sha256": hashlib.sha256(payload).hexdigest()}}
+    original = Path.read_bytes
+    reads = []
+    def read_bytes(path):
+        data = original(path)
+        if path == frozen:
+            reads.append(path)
+            frozen.write_bytes(b"replacement after read\n")
+        return data
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    examples({"release": release_id(), "cases": [row]}, tmp_path)
+    assert len(reads) == 1
+    archived = tmp_path / "delivery/cases" / (row["case_id"] + ".prompts.txt")
+    assert archived.read_bytes() == payload
 
 
 def test_no_private_vllm_metadata_in_native_external_case(row):

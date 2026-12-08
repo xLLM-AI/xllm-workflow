@@ -22,7 +22,7 @@ import yaml
 import direct_adapter
 import xtask_adapter
 from release_common import (ASSETS, ROOT, collect_measurement, digest, expand, experiment,
-                            file_hash, load_config, read_json, require, write_json)
+                            file_hash, lease_directory, load_config, read_json, require, write_json)
 from release_runtime import flow, run, snapshot, verify_shared, verify_target
 from frameworks import compare_frameworks, framework, validate_pairs
 
@@ -135,7 +135,7 @@ def checkpoint(root, plan):
 def device_lease(case, root):
     pool = case["environment"].get("resource_pool_id")
     require(pool, "environment.resource_pool_id must identify the physical host consistently")
-    directory = Path(case["environment"].get("lease_dir", str(Path(root).parent / ".release-device-leases")))
+    directory = lease_directory(case["environment"])
     directory.mkdir(parents=True, exist_ok=True)
     with contextlib.ExitStack() as stack:
         for device in sorted(case["service"]["physical_devices"]):
@@ -333,6 +333,12 @@ def compare_baseline(summary, path):
         for key in ("model_metadata_sha256", "device_mapping", "packages"):
             if old["result"].get("observed_identity", {}).get(key) != row["result"].get("observed_identity", {}).get(key):
                 differences.append("observed_identity." + key)
+        workloads = [item["result"].get("observed_identity", {}).get("workload_identity") or {}
+                     for item in (old, row)]
+        real_data = row.get("workload", {}).get("dataset") in {"gsm8k", "sharegpt"}
+        if (not all(workloads) or workloads[0] != workloads[1]
+                or (real_data and not all(identity.get("prepared_sha256") for identity in workloads))):
+            differences.append("observed_identity.workload_identity")
         if old["result"].get("client_identity") != row["result"].get("client_identity"):
             differences.append("client_identity")
         if not (old["result"].get("observed_identity", {}).get("model_weights_verified") and row["result"].get("observed_identity", {}).get("model_weights_verified")):

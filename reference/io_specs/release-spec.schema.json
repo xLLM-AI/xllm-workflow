@@ -39,7 +39,15 @@
           "minLength": 1
         },
         {
-          "type": "object"
+          "type": "object",
+          "required": ["lease_dir"],
+          "properties": {
+            "lease_dir": {
+              "type": "string",
+              "pattern": "^/",
+              "description": "Absolute shared lock directory used by every campaign in the resource pool."
+            }
+          }
         }
       ]
     },

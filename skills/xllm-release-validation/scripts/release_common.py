@@ -73,6 +73,13 @@ def positive(value, label, zero=False):
     require(type(value) is int and value >= (0 if zero else 1), f"{label} must be an integer >= {0 if zero else 1}")
 
 
+def lease_directory(environment):
+    value = environment.get("lease_dir")
+    require(isinstance(value, str) and Path(value).is_absolute(),
+            "environment.lease_dir must explicitly name an absolute shared lock directory for the resource pool")
+    return Path(value)
+
+
 def load_config(path):
     path = Path(path).resolve()
     config = yaml.safe_load(path.read_text())
@@ -151,6 +158,7 @@ def validate_case(case):
     require(case["kind"] in {"performance", "accuracy"}, "kind must be performance or accuracy")
     require(case.get("framework", "xllm") in {"xllm", "vllm-ascend"}, "Unsupported serving framework")
     model, service, env = case.get("model", {}), case.get("service", {}), case["environment"]
+    lease_directory(env)
     for key in ("name", "path", "tokenizer", "dtype", "quantization"):
         require(model.get(key), f"model.{key} is required")
     code_fields = ("repo", "binary", "build_verdict", "binary_provenance") if case.get("framework", "xllm") == "xllm" else ("binary", "version", "vllm_version", "image")
@@ -317,11 +325,20 @@ def collect_measurement(case, raw):
             return result
         scores = {}
         for path in reports:
-            node = read_json(path)
-            for part in case["accuracy"]["score_pointer"].strip("/").split("/"):
-                part = part.replace("~1", "/").replace("~0", "~")
-                node = node[int(part)] if isinstance(node, list) else node[part]
-            require(type(node) in {float, int} and math.isfinite(node), "Invalid accuracy score")
+            pointer = case["accuracy"]["score_pointer"]
+            try:
+                node = read_json(path)
+                require(isinstance(pointer, str) and pointer.startswith("/"), "Expected a JSON pointer starting with /")
+                for part in pointer[1:].split("/"):
+                    part = part.replace("~1", "/").replace("~0", "~")
+                    if isinstance(node, list):
+                        require(re.fullmatch(r"0|[1-9][0-9]*", part), "Invalid array index: " + part)
+                        node = node[int(part)]
+                    else:
+                        node = node[part]
+                require(type(node) in {float, int} and math.isfinite(node), "Invalid accuracy score")
+            except (IndexError, KeyError, TypeError, ValueError, OverflowError) as exc:
+                raise ValueError(f"Accuracy report {path}: invalid score_pointer {pointer!r}: {exc}") from exc
             scores[str(path.relative_to(raw))] = node
         result.update(metrics={"scores": scores}, artifacts=[str(p) for p in reports])
         minimum = case["acceptance"].get("minimum_score")

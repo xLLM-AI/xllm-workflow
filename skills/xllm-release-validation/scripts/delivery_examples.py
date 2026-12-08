@@ -1,6 +1,7 @@
 """Representative delivery content: xTask YAML only, direct archived scripts."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -61,10 +62,17 @@ def examples(summary, root, selected=None, *, incomplete=False):
                 require(incomplete, "Frozen prompts missing for native delivery: " + str(prompts))
                 delivery_cases[row["case_id"]] = "待补充：原生用例所需冻结数据尚未归档"
                 continue
-            materials[destination.with_suffix(".prompts.txt")] = prompts.read_text()
+            payload = prompts.read_bytes()
+            expected = row.get("result", {}).get("observed_identity", {}).get("workload_identity", {}).get("prepared_sha256")
+            if not expected or hashlib.sha256(payload).hexdigest() != expected:
+                require(incomplete, "Frozen prompts SHA-256 missing or differs from measured input: " + str(prompts))
+                delivery_cases[row["case_id"]] = "待补充：冻结样本缺少实测 SHA-256 或内容与实测不一致，未导出该用例"
+                continue
+            materials[destination.with_suffix(".prompts.txt")] = payload
         for path, content in materials.items():
-            if path.exists(): require(path.read_text() == content, "Delivery changed; preserve the archive and use a new campaign/delivery root")
-            else: path.write_text(content)
+            payload = content if isinstance(content, bytes) else content.encode("utf-8")
+            if path.exists(): require(path.read_bytes() == payload, "Delivery changed; preserve the archive and use a new campaign/delivery root")
+            else: path.write_bytes(payload)
         delivery_cases[row["case_id"]] = text
     for row in representatives:
         attempt = root / row["result"].get("attempt", "__not_executed__")

@@ -8,6 +8,8 @@
 
 每个场景输出 delivery/cases 下的 .yaml 与 .md；真实性能数据另附 .prompts.txt 冻结样本。YAML 只有所选版本 xTask 原生字段，镜像和源码版本用注释记录。禁止私有 release_* 配置块、路径占位符、原容器名、原二进制/Triton build 路径。新测试容器由 xTask 自动创建和命名，不设置 container_name 或 reuse_existing_container；安装本轮新编译的 wheel，Triton 路径按已安装包发现。
 
+导出 prompts 时只读取一次原始字节，与实测 result.observed_identity.workload_identity.prepared_sha256 校验后归档同一份字节，保留换行格式。身份缺失或哈希不匹配时拒绝交付；allow-incomplete 仅标待补充，不输出该用例的 YAML、说明或错误样本。
+
 镜像由原生 config/xllm_config.json 读取，不能只写 YAML 注释就宣称已生效。配套说明给出 JSON 的确切覆盖值，要求清空 serving_container_name、设置挂载/资源目录并核对最终使用的镜像。不会复制原机器的个人 JSON，也不伪造 xTask 不支持的镜像/源码 YAML 字段。模型/数据可在目标机已有路径准备或联网获取固定版本，无需复制原测试环境。
 
 ## 原生准备和执行
